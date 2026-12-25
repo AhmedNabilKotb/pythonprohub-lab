@@ -12,7 +12,8 @@ from pathlib import Path
 
 
 def diagnose_import_shadowing(module_name: str, search_paths: list[str | Path] | None = None) -> list[Path]:
-    """Find local .py files or package directories that shadow a target module on sys.path."""
+    """Find local .py files or package directories that shadow a module (including dotted names) on sys.path."""
+    top_level = module_name.split(".")[0]
     paths = [Path(p or os.getcwd()) for p in (search_paths if search_paths is not None else sys.path)]
     matches: list[Path] = []
     seen: set[Path] = set()
@@ -20,8 +21,8 @@ def diagnose_import_shadowing(module_name: str, search_paths: list[str | Path] |
     for base in paths:
         if not base.is_dir():
             continue
-        file_candidate = base / f"{module_name}.py"
-        pkg_candidate = base / module_name / "__init__.py"
+        file_candidate = base / f"{top_level}.py"
+        pkg_candidate = base / top_level / "__init__.py"
         for candidate in (file_candidate, pkg_candidate):
             resolved = candidate.resolve()
             if candidate.is_file() and resolved not in seen:

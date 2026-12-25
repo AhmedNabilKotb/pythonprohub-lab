@@ -30,6 +30,8 @@ class TestPermissionErrorErrno13(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             resolved = resolve_output_file(tmp, "report.csv")
             self.assertEqual(resolved, Path(tmp) / "report.csv")
+            non_existent_dir = f"{tmp}/new_subdir/"
+            self.assertEqual(resolve_output_file(non_existent_dir, "report.csv"), Path(tmp) / "new_subdir" / "report.csv")
             explicit = Path(tmp) / "custom.csv"
             self.assertEqual(resolve_output_file(explicit, "report.csv"), explicit)
 

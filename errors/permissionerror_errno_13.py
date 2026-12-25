@@ -13,9 +13,13 @@ from pathlib import Path
 
 
 def resolve_output_file(target: str | Path, default_name: str = "output.txt") -> Path:
-    """Ensure a target path points to a file, avoiding Windows Errno 13 / POSIX Errno 21 on directories."""
+    """Ensure a target path points to a file, avoiding Windows Errno 13 / POSIX Errno 21 on directories.
+
+    Also treats non-existent paths ending with '/' or '\\' as directory intents.
+    """
+    raw = str(target)
     path = Path(target)
-    if path.is_dir():
+    if raw.endswith(("/", "\\")) or path.is_dir():
         return path / default_name
     return path
 

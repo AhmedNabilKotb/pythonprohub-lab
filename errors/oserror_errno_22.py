@@ -6,6 +6,7 @@ https://pythonprohub.com/python-errors/oserror-errno-22-invalid-argument-file-pa
 
 from __future__ import annotations
 
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,26 +31,62 @@ def strip_bidi_chars(value: str) -> str:
     return "".join(ch for ch in value if ch not in BIDI_CHARS).strip()
 
 
-def sanitize_filename(name: str, replacement: str = "_") -> str:
-    """Sanitize a single filename component (not a directory path) for Windows and POSIX."""
+def sanitize_filename(name: str, replacement: str = "_", max_len: int = 200) -> str:
+    """Sanitize a single filename component (not a directory path) for Windows and POSIX.
+
+    Preserves file extension when truncating long names, guards Windows reserved
+    device stems even with trailing spaces (e.g., 'CON .txt' or 'CON.tar.gz'),
+    and falls back to 'file_untitled' on degenerate symbol-only inputs (e.g., '***').
+    """
     cleaned = strip_bidi_chars(name).strip("\"'").rstrip(". ")
     cleaned = re.sub(r'[\x00-\x1f<>:"/\\|?*]', replacement, cleaned)
     cleaned = re.sub(re.escape(replacement) + r"{2,}", replacement, cleaned)
-    stem = cleaned.split(".")[0].upper()
-    if stem in RESERVED_WINDOWS_NAMES or not cleaned:
-        fallback = cleaned if cleaned else "untitled"
-        cleaned = f"file_{fallback}"
-    return cleaned[:200]
+    cleaned = cleaned.strip().rstrip(".")
+
+    if not cleaned or cleaned.strip(replacement + ". ") == "":
+        return "file_untitled"
+
+    # Preserve extension on truncation when reasonable
+    stem_full, ext = os.path.splitext(cleaned)
+    if len(cleaned) > max_len:
+        if 0 < len(ext) <= 20:
+            allowed_stem = max(1, max_len - len(ext))
+            stem_full = stem_full[:allowed_stem].rstrip(". ") or "file"
+            cleaned = f"{stem_full}{ext}"
+        else:
+            cleaned = cleaned[:max_len].rstrip(". ")
+
+    # Guard Windows reserved device stems even with trailing spaces (e.g., 'CON .txt')
+    first_segment = cleaned.split(".")[0].strip(" _").upper()
+    if first_segment in RESERVED_WINDOWS_NAMES:
+        cleaned = f"file_{cleaned}"
+        if len(cleaned) > max_len:
+            stem_full, ext = os.path.splitext(cleaned)
+            if 0 < len(ext) <= 20:
+                cleaned = f"{stem_full[: max(1, max_len - len(ext))].rstrip('. ')}{ext}"
+            else:
+                cleaned = cleaned[:max_len].rstrip(". ")
+
+    return cleaned
 
 
 def parse_user_path(raw: str) -> Path:
-    """Normalize user-supplied paths containing quotes, bidi characters, or file:// URIs."""
+    """Normalize user-supplied paths containing quotes, bidi characters, or file:// URIs.
+
+    Preserves UNC network share hosts (e.g., 'file://server/share/report.csv' -> '//server/share/report.csv').
+    On Python 3.13+, stdlib Path.from_uri() handles standard file:// URIs natively.
+    """
     cleaned = strip_bidi_chars(raw).strip("\"'").rstrip(". ")
     if cleaned.startswith("file://"):
         parsed = urlparse(cleaned)
-        cleaned = unquote(parsed.path)
-        if len(cleaned) >= 3 and cleaned[0] == "/" and cleaned[2] == ":":
-            cleaned = cleaned[1:]
+        path_part = unquote(parsed.path)
+        netloc = unquote(parsed.netloc)
+        if netloc and netloc.lower() != "localhost":
+            return Path(f"//{netloc}{path_part}")
+        # Strip leading slash before Windows drive letter (e.g., /C:/data.csv)
+        if len(path_part) >= 3 and path_part[0] == "/" and path_part[2] == ":":
+            path_part = path_part[1:]
+        return Path(path_part)
     return Path(cleaned)
 
 

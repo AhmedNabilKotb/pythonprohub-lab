@@ -54,13 +54,18 @@ class TestImportErrorCannotImportName(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(proc.stdout.strip(), "OK")
 
-    def test_diagnose_import_shadowing_finds_local_file(self) -> None:
+    def test_diagnose_import_shadowing_finds_local_file_and_dotted_names(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             shadow = Path(tmp, "json.py")
             shadow.write_text("# accidental shadow\n", encoding="utf-8")
             found = diagnose_import_shadowing("json", [tmp])
             self.assertEqual(len(found), 1)
             self.assertEqual(found[0].resolve(), shadow.resolve())
+            urllib_shadow = Path(tmp, "urllib.py")
+            urllib_shadow.write_text("# shadows stdlib urllib\n", encoding="utf-8")
+            found_dotted = diagnose_import_shadowing("urllib.parse", [tmp])
+            self.assertEqual(len(found_dotted), 1)
+            self.assertEqual(found_dotted[0].resolve(), urllib_shadow.resolve())
 
     def test_find_case_collisions_on_case_sensitive_fs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
