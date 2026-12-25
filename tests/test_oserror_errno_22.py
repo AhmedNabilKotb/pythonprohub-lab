@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import errno
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -56,6 +58,23 @@ class TestOSErrorErrno22Helpers(unittest.TestCase):
         self.assertEqual(dt_ms.month, 12)
         self.assertEqual(dt_ms.day, 18)
         self.assertEqual(dt_ms, dt_s)
+
+    def test_embedded_null_byte_raises_exception(self) -> None:
+        with self.assertRaises((ValueError, OSError)):
+            open("bad\x00name.txt", "w", encoding="utf-8")
+
+    def test_colon_filename_platform_behavior(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_target = Path(tmp) / "2026:report.txt"
+            if sys.platform == "win32":
+                with self.assertRaises(OSError) as ctx:
+                    bad_target.open("w", encoding="utf-8")
+                self.assertEqual(ctx.exception.errno, errno.EINVAL)
+            else:
+                # POSIX (Ubuntu / macOS) allows colons; sanitize_filename() normalizes for Windows portability
+                bad_target.write_text("posix-ok", encoding="utf-8")
+                self.assertEqual(bad_target.read_text(encoding="utf-8"), "posix-ok")
+            self.assertEqual(sanitize_filename("2026:report.txt"), "2026_report.txt")
 
 
 if __name__ == "__main__":
