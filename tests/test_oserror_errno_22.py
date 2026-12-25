@@ -34,10 +34,33 @@ class TestOSErrorErrno22Helpers(unittest.TestCase):
         self.assertEqual(sanitize_filename("a<b>c:d|e/f\\g"), "a_b_c_d_e_f_g")
 
     def test_sanitize_filename_guards_windows_reserved_names_and_spaces(self) -> None:
-        for name in ("CON.txt", "con", "CON .txt", "CON.tar.gz", "NUL.json", "COM1.log", "lpt9.csv", "PRN", "AUX"):
+        reserved_samples = (
+            "CON.txt",
+            "con",
+            "CON .txt",
+            "CON.tar.gz",
+            "NUL.json",
+            "COM1.log",
+            "lpt9.csv",
+            "PRN",
+            "AUX",
+            "CONIN$",
+            "CONOUT$",
+            "COM\u00b9.txt",
+            "COM\u00b2.txt",
+            "COM\u00b3.txt",
+            "LPT\u00b9.txt",
+            "LPT\u00b2.txt",
+            "LPT\u00b3.txt",
+        )
+        for name in reserved_samples:
             result = sanitize_filename(name)
-            self.assertTrue(result.startswith("file_"), f"Expected file_ prefix for {name}, got {result}")
+            self.assertTrue(result.startswith("file_"), f"Expected file_ prefix for {name!r}, got {result!r}")
         self.assertEqual(sanitize_filename("COM10.txt"), "COM10.txt")
+        # Benign dunder names must not be altered or misclassified as reserved
+        self.assertEqual(sanitize_filename("__aux__.py"), "__aux__.py")
+        self.assertEqual(sanitize_filename("__init__.py"), "__init__.py")
+        self.assertEqual(sanitize_filename("my__dunder__file.txt"), "my__dunder__file.txt")
 
     def test_sanitize_filename_degenerate_and_extension_preserving_cap(self) -> None:
         self.assertEqual(sanitize_filename("   ...  "), "file_untitled")
@@ -87,7 +110,9 @@ class TestOSErrorErrno22Helpers(unittest.TestCase):
 
     def test_colon_filename_platform_behavior(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            bad_target = Path(tmp) / "2026:report.txt"
+            # Use two colons: a single colon ("2026:report.txt") can silently create
+            # a hidden NTFS Alternate Data Stream on Windows instead of raising EINVAL.
+            bad_target = Path(tmp) / "report_07:24:00.txt"
             if sys.platform == "win32":
                 with self.assertRaises(OSError) as ctx:
                     bad_target.open("w", encoding="utf-8")
@@ -95,7 +120,18 @@ class TestOSErrorErrno22Helpers(unittest.TestCase):
             else:
                 bad_target.write_text("posix-ok", encoding="utf-8")
                 self.assertEqual(bad_target.read_text(encoding="utf-8"), "posix-ok")
+            self.assertEqual(sanitize_filename("report_07:24:00.txt"), "report_07_24_00.txt")
             self.assertEqual(sanitize_filename("2026:report.txt"), "2026_report.txt")
+
+    def test_path_from_uri_platform_specific(self) -> None:
+        if sys.version_info < (3, 13):
+            self.skipTest("Path.from_uri() requires Python 3.13+")
+        if sys.platform == "win32":
+            self.assertEqual(Path.from_uri("file:///C:/tmp/my%20report.csv"), Path("C:/tmp/my report.csv"))
+            with self.assertRaises(ValueError):
+                Path.from_uri("file:///tmp/my%20report.csv")
+        else:
+            self.assertEqual(Path.from_uri("file:///tmp/my%20report.csv"), Path("/tmp/my report.csv"))
 
 
 if __name__ == "__main__":

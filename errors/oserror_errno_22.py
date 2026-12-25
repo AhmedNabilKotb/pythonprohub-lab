@@ -20,8 +20,16 @@ RESERVED_WINDOWS_NAMES = frozenset(
         "PRN",
         "AUX",
         "NUL",
+        "CONIN$",
+        "CONOUT$",
         *(f"COM{i}" for i in range(1, 10)),
         *(f"LPT{i}" for i in range(1, 10)),
+        "COM\u00b9",
+        "COM\u00b2",
+        "COM\u00b3",
+        "LPT\u00b9",
+        "LPT\u00b2",
+        "LPT\u00b3",
     }
 )
 
@@ -34,17 +42,18 @@ def strip_bidi_chars(value: str) -> str:
 def sanitize_filename(name: str, replacement: str = "_", max_len: int = 200) -> str:
     """Sanitize a single filename component (not a directory path) for Windows and POSIX.
 
-    Preserves file extension when truncating long names, guards Windows reserved
-    device stems even with trailing spaces (e.g., 'CON .txt' or 'CON.tar.gz'),
-    and falls back to 'file_untitled' on degenerate symbol-only inputs (e.g., '***').
+    Preserves file extension when truncating long names, preserves valid dunder
+    underscores (e.g., '__aux__.py', '__init__.py'), guards Windows reserved
+    device stems matching Python 3.13+ ntpath.isreserved() (including superscripts
+    COM1-COM3/LPT1-LPT3 and CONIN$/CONOUT$), and falls back to 'file_untitled'
+    on degenerate symbol-only inputs (e.g., '***').
     """
-    cleaned = strip_bidi_chars(name).strip("\"'").rstrip(". ")
-    cleaned = re.sub(r'[\x00-\x1f<>:"/\\|?*]', replacement, cleaned)
-    cleaned = re.sub(re.escape(replacement) + r"{2,}", replacement, cleaned)
-    cleaned = cleaned.strip().rstrip(".")
-
-    if not cleaned or cleaned.strip(replacement + ". ") == "":
+    pre_cleaned = strip_bidi_chars(name).strip("\"'").rstrip(". ")
+    if not pre_cleaned or re.sub(r'[\x00-\x1f<>:"/\\|?*]+', "", pre_cleaned).strip(". ") == "":
         return "file_untitled"
+
+    # Collapse only consecutive illegal characters (preserves valid "__" in dunder names)
+    cleaned = re.sub(r'[\x00-\x1f<>:"/\\|?*]+', replacement, pre_cleaned).strip().rstrip(".")
 
     # Preserve extension on truncation when reasonable
     stem_full, ext = os.path.splitext(cleaned)
@@ -56,8 +65,8 @@ def sanitize_filename(name: str, replacement: str = "_", max_len: int = 200) -> 
         else:
             cleaned = cleaned[:max_len].rstrip(". ")
 
-    # Guard Windows reserved device stems even with trailing spaces (e.g., 'CON .txt')
-    first_segment = cleaned.split(".")[0].strip(" _").upper()
+    # Guard Windows reserved device stems (strip spaces only — never underscores)
+    first_segment = cleaned.split(".")[0].strip(" ").upper()
     if first_segment in RESERVED_WINDOWS_NAMES:
         cleaned = f"file_{cleaned}"
         if len(cleaned) > max_len:
