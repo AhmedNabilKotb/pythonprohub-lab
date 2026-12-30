@@ -26,6 +26,7 @@ BIDI_CHARS = (
 
 _ILLEGAL_CHARS_RE = re.compile(r'[\x00-\x1f\x7f-\x9f<>:"/\\|?*]+')
 _SURROGATE_RE = re.compile(r"[\ud800-\udfff]+")
+_WINDOWS_RESERVED_CHARS = frozenset('<>:"/\\|?*')
 _EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 RESERVED_WINDOWS_NAMES = frozenset(
@@ -100,6 +101,24 @@ def _cap_filename_preserving_ext(name: str, max_len: int, max_bytes: int) -> str
     return _truncate_utf8(name, max_len, effective_bytes).rstrip(". ") or "file_untitled"
 
 
+def is_windows_reserved_name(name: str) -> bool:
+    """Match Python 3.13+ ntpath.isreserved() across Python 3.10-3.14+."""
+    nt_isreserved = getattr(ntpath, "isreserved", None)
+    if nt_isreserved is not None:
+        return bool(nt_isreserved(name))
+    if not name:
+        return False
+    tail = ntpath.splitroot(name)[2].replace("/", "\\")
+    for part in reversed(tail.split("\\")):
+        if part[-1:] in (".", " ") and part not in (".", ".."):
+            return True
+        if any(ord(ch) < 32 or ch in _WINDOWS_RESERVED_CHARS for ch in part):
+            return True
+        if part.partition(".")[0].rstrip(" ").upper() in RESERVED_WINDOWS_NAMES:
+            return True
+    return False
+
+
 def sanitize_filename(
     name: str,
     replacement: str = "_",
@@ -113,10 +132,10 @@ def sanitize_filename(
     - Replaces lone UTF-16 surrogates, normalizes NFC, strips bidi isolates (U+2066..U+2069),
       U+061C, BOM, ASCII DEL (0x7F), and C1 controls (0x80..0x9F).
     - Collapses only consecutive illegal character runs (preserving '__init__.py' / '__aux__.py').
-    - Strips trailing dots AND spaces at every stage so ntpath.isreserved(result) stays False
+    - Strips trailing dots AND spaces at every stage so is_windows_reserved_name(result) stays False
       even when replacement="".
     - Caps both character count and UTF-8 byte length (<= 255 bytes) while preserving extensions.
-    - Guards Windows reserved stems matching Python 3.13+ ntpath.isreserved().
+    - Guards Windows reserved stems matching Python 3.13+ ntpath.isreserved() on Python 3.10+.
     """
     _validate_sanitizer_args(replacement, max_len, max_bytes)
 
@@ -139,7 +158,7 @@ def sanitize_filename(
 
     # Guard Windows reserved device stems (strip spaces only — never underscores)
     first_segment = cleaned.partition(".")[0].rstrip(" ").upper()
-    if first_segment in RESERVED_WINDOWS_NAMES or ntpath.isreserved(cleaned):
+    if first_segment in RESERVED_WINDOWS_NAMES or is_windows_reserved_name(cleaned):
         cleaned = f"file_{cleaned}"
         cleaned = _cap_filename_preserving_ext(cleaned, max_len, max_bytes)
 

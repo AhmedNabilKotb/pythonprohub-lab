@@ -7,13 +7,16 @@ import math
 import mmap
 import ntpath
 import os
+import socket
 import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 from errors.oserror_errno_22 import (
+    is_windows_reserved_name,
     parse_user_path,
     safe_fromtimestamp,
     safe_output_path,
@@ -41,7 +44,7 @@ class TestOSErrorErrno22Helpers(unittest.TestCase):
         # Subtle bug check: replacement="" must still strip trailing spaces left behind
         cleaned = sanitize_filename("report .?", replacement="")
         self.assertEqual(cleaned, "report")
-        self.assertFalse(ntpath.isreserved(cleaned))
+        self.assertFalse(is_windows_reserved_name(cleaned))
 
     def test_sanitize_filename_strips_del_c1_isolates_and_surrogates(self) -> None:
         self.assertEqual(sanitize_filename("bad\x7fname.txt"), "bad_name.txt")
@@ -83,7 +86,7 @@ class TestOSErrorErrno22Helpers(unittest.TestCase):
         for name in reserved_samples:
             result = sanitize_filename(name)
             self.assertTrue(result.startswith("file_"), f"Expected file_ prefix for {name!r}, got {result!r}")
-            self.assertFalse(ntpath.isreserved(result), f"Still reserved: {result!r}")
+            self.assertFalse(is_windows_reserved_name(result), f"Still reserved: {result!r}")
         self.assertEqual(sanitize_filename("COM10.txt"), "COM10.txt")
         # Benign dunder names and dotfiles must not be altered
         self.assertEqual(sanitize_filename("__aux__.py"), "__aux__.py")
@@ -100,7 +103,7 @@ class TestOSErrorErrno22Helpers(unittest.TestCase):
         emoji_csv = sanitize_filename("\U0001f525" * 90 + ".csv")
         self.assertLessEqual(len(emoji_csv.encode("utf-8")), 255)
         self.assertTrue(emoji_csv.endswith(".csv"))
-        self.assertFalse(ntpath.isreserved(emoji_csv))
+        self.assertFalse(is_windows_reserved_name(emoji_csv))
 
     def test_sanitize_filename_creates_real_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -114,7 +117,7 @@ class TestOSErrorErrno22Helpers(unittest.TestCase):
             base = Path(tmp).resolve()
             p1 = safe_output_path(base, r"C:\fakepath\CON .pdf")
             self.assertEqual(p1, base / "file_CON .pdf")
-            self.assertFalse(ntpath.isreserved(p1.name))
+            self.assertFalse(is_windows_reserved_name(p1.name))
             p2 = safe_output_path(base, "../../etc/passwd")
             self.assertEqual(p2, base / "passwd")
             p3 = safe_output_path(base, "2026:invoice.pdf")
@@ -197,6 +200,41 @@ class TestOSErrorErrno22Helpers(unittest.TestCase):
                 self.assertEqual(bad_target.read_text(encoding="utf-8"), "posix-ok")
             self.assertEqual(sanitize_filename("report_07:24:00.txt"), "report_07_24_00.txt")
             self.assertEqual(sanitize_filename("2026:report.txt"), "2026_report.txt")
+
+    def test_is_windows_reserved_name_python312_fallback_parity(self) -> None:
+        reserved_cases = ("CON .txt", "COM\u00b2.log", "report ", "2026:report.txt", "CONIN$")
+        valid_cases = ("__aux__.py", "__init__.py", ".gitignore", "COM10.txt", "report")
+        with mock.patch.object(ntpath, "isreserved", None, create=True):
+            for name in reserved_cases:
+                self.assertTrue(is_windows_reserved_name(name), f"Fallback missed reserved {name!r}")
+            for name in valid_cases:
+                self.assertFalse(is_windows_reserved_name(name), f"Fallback flagged valid {name!r}")
+        if sys.version_info >= (3, 13):
+            for name in reserved_cases + valid_cases:
+                self.assertEqual(is_windows_reserved_name(name), ntpath.isreserved(name))
+
+    def test_non_path_einval_pipe_fsync_and_double_socket_bind(self) -> None:
+        if sys.platform != "win32":
+            r_fd, w_fd = os.pipe()
+            try:
+                with self.assertRaises(OSError) as ctx:
+                    os.fsync(w_fd)
+                self.assertEqual(ctx.exception.errno, errno.EINVAL)
+            finally:
+                os.close(r_fd)
+                os.close(w_fd)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.bind(("127.0.0.1", 0))
+            with self.assertRaises(OSError) as sctx:
+                sock.bind(("127.0.0.1", 0))
+            valid_errnos = (errno.EINVAL, getattr(errno, "WSAEINVAL", errno.EINVAL))
+            self.assertTrue(
+                sctx.exception.errno in valid_errnos or getattr(sctx.exception, "winerror", None) == 10022,
+                f"Unexpected socket bind error: {sctx.exception!r}",
+            )
+        finally:
+            sock.close()
 
     def test_path_from_uri_platform_specific(self) -> None:
         if sys.version_info < (3, 13):
